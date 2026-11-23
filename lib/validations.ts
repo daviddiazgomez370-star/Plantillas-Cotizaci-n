@@ -150,6 +150,9 @@ export const quotationStatusSchema = z.object({
 
 export const workerCompensationTypes = ["daily_rate", "profit_share"] as const
 export const jobStatuses = ["accepted", "in_progress", "completed"] as const
+export const jobOrigins = ["quotation", "verbal_agreement", "other"] as const
+export const manualJobOrigins = ["verbal_agreement", "other"] as const
+export const jobBillingModes = ["normal", "by_cuts"] as const
 
 export const workerSchema = z
   .object({
@@ -186,12 +189,14 @@ const jobFields = {
   description: optionalText(5_000),
   client_id: idSchema.nullable().optional().transform((value) => value || undefined),
   agreed_value: money,
+  origin: z.enum(jobOrigins),
+  billing_mode: z.enum(jobBillingModes),
   start_date: optionalDate,
   end_date: optionalDate,
   notes: optionalText(5_000),
 }
 
-const { agreed_value: _agreedValue, ...quotationJobFields } = jobFields
+const { agreed_value: _agreedValue, origin: _origin, ...quotationJobFields } = jobFields
 
 function validateJobDates(
   job: { start_date?: string; end_date?: string },
@@ -221,7 +226,7 @@ export const workerIdsSchema = z
   })
 
 export const jobCreateSchema = z
-  .object({ ...jobFields, worker_ids: workerIdsSchema.optional() })
+  .object({ ...jobFields, origin: z.enum(manualJobOrigins), worker_ids: workerIdsSchema.optional() })
   .strict()
   .superRefine(validateJobDates)
 
