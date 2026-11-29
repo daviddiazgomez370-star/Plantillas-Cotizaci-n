@@ -68,6 +68,7 @@ function quotationDescription(quotation: Quotation) {
 type QuotationJobForm = {
   client_id: string
   name: string
+  billing_mode: "normal" | "by_cuts"
   start_date: string
   end_date: string
   description: string
@@ -101,6 +102,7 @@ export function PortfolioView() {
   const [jobForm, setJobForm] = useState<QuotationJobForm>({
     client_id: "",
     name: "",
+    billing_mode: "normal",
     start_date: "",
     end_date: "",
     description: "",
@@ -186,6 +188,7 @@ export function PortfolioView() {
     setJobForm({
       client_id: "",
       name: quotation.client_name ? `Trabajo para ${quotation.client_name}` : "",
+      billing_mode: "normal",
       start_date: quotation.work_start_date || "",
       end_date: quotation.work_end_date || "",
       description: quotationDescription(quotation),
@@ -247,6 +250,7 @@ export function PortfolioView() {
         body: JSON.stringify({
           client_id: jobForm.client_id,
           name: jobForm.name,
+          billing_mode: jobForm.billing_mode,
           description: jobForm.description || null,
           start_date: jobForm.start_date || null,
           end_date: jobForm.end_date || null,
@@ -809,6 +813,7 @@ export function PortfolioView() {
               <div className="rounded-lg border bg-muted/40 p-3 text-sm">
                 <p>Cliente indicado en la cotizacion: <strong>{jobQuotation.client_name}</strong></p>
                 <p className="mt-1">Valor acordado: <strong>{formatMoney(jobQuotation.total)}</strong></p>
+                <p className="mt-1">Origen: <strong>Cotización</strong></p>
               </div>
 
               {jobFormLoading ? (
@@ -833,6 +838,14 @@ export function PortfolioView() {
                     <div className="space-y-2 sm:col-span-2">
                       <Label htmlFor="quotation-job-name">Nombre del trabajo *</Label>
                       <Input id="quotation-job-name" value={jobForm.name} onChange={(event) => setJobForm({ ...jobForm, name: event.target.value })} />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="quotation-job-billing-mode">Modalidad de cobro *</Label>
+                      <select id="quotation-job-billing-mode" className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={jobForm.billing_mode} onChange={(event) => setJobForm({ ...jobForm, billing_mode: event.target.value as QuotationJobForm["billing_mode"] })}>
+                        <option value="normal">Normal</option>
+                        <option value="by_cuts">Por cortes</option>
+                      </select>
+                      {jobForm.billing_mode === "by_cuts" && <p className="text-xs text-muted-foreground">La gestión de cortes se habilitará en una fase posterior.</p>}
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="quotation-job-start">Fecha inicial</Label>
