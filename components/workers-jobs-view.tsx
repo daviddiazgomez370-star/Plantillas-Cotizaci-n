@@ -16,7 +16,7 @@ import { JobExpensesView } from "@/components/job-expenses-view"
 import { JobClientPaymentsView } from "@/components/job-client-payments-view"
 import { WorkerPaymentsView } from "@/components/worker-payments-view"
 import { FinancialCloseView } from "@/components/financial-close-view"
-import type { Client, Job, JobStatus, Worker } from "@/lib/database"
+import type { Client, Job, JobBillingMode, JobOrigin, JobStatus, Worker } from "@/lib/database"
 import { toast } from "@/hooks/use-toast"
 
 type WorkerForm = {
@@ -32,14 +32,18 @@ type JobForm = {
   description: string
   client_id: string
   agreed_value: string
+  origin: "" | JobOrigin
+  billing_mode: JobBillingMode
   start_date: string
   end_date: string
   notes: string
 }
 
 const emptyWorkerForm: WorkerForm = { name: "", job_title: "", phone: "", compensation_type: "daily_rate", daily_rate: "" }
-const emptyJobForm: JobForm = { name: "", description: "", client_id: "", agreed_value: "", start_date: "", end_date: "", notes: "" }
+const emptyJobForm: JobForm = { name: "", description: "", client_id: "", agreed_value: "", origin: "", billing_mode: "normal", start_date: "", end_date: "", notes: "" }
 const statusLabels: Record<JobStatus, string> = { accepted: "Aceptado", in_progress: "En proceso", completed: "Finalizado" }
+const originLabels: Record<JobOrigin, string> = { quotation: "Cotización", verbal_agreement: "Acuerdo verbal", other: "Otro" }
+const billingModeLabels: Record<JobBillingMode, string> = { normal: "Normal", by_cuts: "Por cortes" }
 
 function statusVariant(status: JobStatus) {
   return status === "completed" ? "secondary" : status === "in_progress" ? "default" : "outline"
@@ -118,6 +122,7 @@ export function WorkersJobsView() {
   const activeWorkers = useMemo(() => workers.filter((worker) => worker.is_active), [workers])
   const assignedWorkerIds = useMemo(() => new Set(selectedJob?.workers?.map((worker) => worker.id) || []), [selectedJob])
   const availableWorkers = activeWorkers.filter((worker) => !assignedWorkerIds.has(worker.id))
+  const isEditingQuotationJob = editingJobId !== null && jobForm.origin === "quotation"
 
   const toggleId = (id: string, ids: string[], update: (ids: string[]) => void) => {
     update(ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id])
@@ -194,12 +199,23 @@ export function WorkersJobsView() {
       toast({ title: "Completa el nombre y el valor acordado", variant: "destructive" })
       return
     }
+    if (!jobForm.origin) {
+      toast({ title: "Selecciona el origen del trabajo", variant: "destructive" })
+      return
+    }
     setSavingJob(true)
     try {
+      const jobPayload = {
+        ...jobForm,
+        client_id: jobForm.client_id || null,
+        start_date: jobForm.start_date || null,
+        end_date: jobForm.end_date || null,
+        ...(editingJobId || initialWorkerIds.length === 0 ? {} : { worker_ids: initialWorkerIds }),
+      }
       const response = await fetch(editingJobId ? `/api/jobs/${editingJobId}` : "/api/jobs", {
         method: editingJobId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...jobForm, client_id: jobForm.client_id || null, ...(editingJobId ? {} : { worker_ids: initialWorkerIds }) }),
+        body: JSON.stringify(jobPayload),
       })
       if (!response.ok) throw new Error(await errorMessage(response, "No se pudo guardar el trabajo"))
       const job = await response.json() as Job
@@ -218,7 +234,7 @@ export function WorkersJobsView() {
 
   const editJob = async (job: Job) => {
     setEditingJobId(job.id)
-    setJobForm({ name: job.name, description: job.description || "", client_id: job.client_id || "", agreed_value: job.agreed_value.toString(), start_date: job.start_date || "", end_date: job.end_date || "", notes: job.notes || "" })
+    setJobForm({ name: job.name, description: job.description || "", client_id: job.client_id || "", agreed_value: job.agreed_value.toString(), origin: job.origin, billing_mode: job.billing_mode, start_date: job.start_date || "", end_date: job.end_date || "", notes: job.notes || "" })
     await loadJob(job.id)
     window.scrollTo({ top: 0, behavior: "smooth" })
   }
@@ -291,6 +307,26 @@ export function WorkersJobsView() {
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2"><Label htmlFor="job-name">Nombre o titulo *</Label><Input id="job-name" value={jobForm.name} onChange={(event) => setJobForm({ ...jobForm, name: event.target.value })} /></div>
             <div className="space-y-2"><Label htmlFor="job-value">Valor acordado (COP) *</Label><Input id="job-value" type="number" min="0" step="0.01" inputMode="decimal" value={jobForm.agreed_value} onChange={(event) => setJobForm({ ...jobForm, agreed_value: event.target.value })} /></div>
+            <div className="space-y-2">
+              <Label htmlFor="job-origin">Origen del trabajo *</Label>
+              {isEditingQuotationJob ? (
+                <div id="job-origin" className="flex h-10 items-center rounded-md border border-input bg-muted px-3 text-sm">Cotización</div>
+              ) : (
+                <select id="job-origin" className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={jobForm.origin} onChange={(event) => setJobForm({ ...jobForm, origin: event.target.value as JobForm["origin"] })}>
+                  <option value="">Selecciona el origen</option>
+                  <option value="verbal_agreement">Acuerdo verbal</option>
+                  <option value="other">Otro</option>
+                </select>
+              )}
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="job-billing-mode">Modalidad de cobro *</Label>
+              <select id="job-billing-mode" className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={jobForm.billing_mode} onChange={(event) => setJobForm({ ...jobForm, billing_mode: event.target.value as JobBillingMode })}>
+                <option value="normal">Normal</option>
+                <option value="by_cuts">Por cortes</option>
+              </select>
+              {jobForm.billing_mode === "by_cuts" && <p className="text-xs text-muted-foreground">La gestión de cortes se habilitará en una fase posterior.</p>}
+            </div>
             <div className="space-y-2"><Label htmlFor="job-client">Cliente (opcional)</Label><select id="job-client" className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={jobForm.client_id} onChange={(event) => setJobForm({ ...jobForm, client_id: event.target.value })}><option value="">Sin cliente registrado</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></div>
             <div className="space-y-2"><Label htmlFor="job-start">Fecha inicial o estimada</Label><Input id="job-start" type="date" value={jobForm.start_date} onChange={(event) => setJobForm({ ...jobForm, start_date: event.target.value })} /></div>
             <div className="space-y-2"><Label htmlFor="job-end">Fecha de finalizacion</Label><Input id="job-end" type="date" value={jobForm.end_date} onChange={(event) => setJobForm({ ...jobForm, end_date: event.target.value })} /></div>
@@ -301,10 +337,10 @@ export function WorkersJobsView() {
           <div className="flex gap-2"><Button onClick={saveJob} disabled={savingJob}><Save className="mr-2 h-4 w-4" />{savingJob ? "Guardando..." : editingJobId ? "Guardar cambios" : "Crear trabajo"}</Button>{editingJobId && <Button variant="outline" onClick={() => { setEditingJobId(null); setJobForm(emptyJobForm) }}>Cancelar</Button>}</div>
         </CardContent></Card>
         <Card><CardHeader><CardTitle>Trabajos registrados ({jobs.length})</CardTitle><CardDescription>El badge siempre muestra el texto del estado, no solo un color.</CardDescription></CardHeader><CardContent>
-          {loading ? <div className="flex justify-center gap-3 py-12 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin" />Cargando trabajos...</div> : jobs.length === 0 ? <div className="py-12 text-center text-muted-foreground"><BriefcaseBusiness className="mx-auto mb-3 h-10 w-10" />Aun no hay trabajos registrados.</div> : <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Trabajo</TableHead><TableHead>Cliente</TableHead><TableHead>Valor</TableHead><TableHead>Participantes</TableHead><TableHead>Estado</TableHead><TableHead className="text-right">Acciones</TableHead></TableRow></TableHeader><TableBody>{jobs.map((job) => <TableRow key={job.id}><TableCell className="font-medium">{job.name}<span className="mt-1 block text-xs text-muted-foreground">Inicio: {formatDate(job.start_date)}</span></TableCell><TableCell>{job.client_name || "Sin cliente"}</TableCell><TableCell>{formatMoney(job.agreed_value)}</TableCell><TableCell>{job.worker_count || 0}</TableCell><TableCell><Badge variant={statusVariant(job.status)}>{statusLabels[job.status]}</Badge></TableCell><TableCell className="text-right"><div className="flex justify-end gap-2"><Button variant="outline" size="sm" onClick={() => editJob(job)}>Editar</Button><Button variant="outline" size="sm" onClick={() => loadJob(job.id)}>Detalle</Button></div></TableCell></TableRow>)}</TableBody></Table></div>}
+          {loading ? <div className="flex justify-center gap-3 py-12 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin" />Cargando trabajos...</div> : jobs.length === 0 ? <div className="py-12 text-center text-muted-foreground"><BriefcaseBusiness className="mx-auto mb-3 h-10 w-10" />Aun no hay trabajos registrados.</div> : <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Trabajo</TableHead><TableHead>Cliente</TableHead><TableHead>Valor</TableHead><TableHead>Términos</TableHead><TableHead>Participantes</TableHead><TableHead>Estado</TableHead><TableHead className="text-right">Acciones</TableHead></TableRow></TableHeader><TableBody>{jobs.map((job) => <TableRow key={job.id}><TableCell className="font-medium">{job.name}<span className="mt-1 block text-xs text-muted-foreground">Inicio: {formatDate(job.start_date)}</span></TableCell><TableCell>{job.client_name || "Sin cliente"}</TableCell><TableCell>{formatMoney(job.agreed_value)}</TableCell><TableCell><div className="flex min-w-max flex-wrap gap-1"><Badge variant="outline">{originLabels[job.origin]}</Badge><Badge variant="secondary">{billingModeLabels[job.billing_mode]}</Badge></div></TableCell><TableCell>{job.worker_count || 0}</TableCell><TableCell><Badge variant={statusVariant(job.status)}>{statusLabels[job.status]}</Badge></TableCell><TableCell className="text-right"><div className="flex justify-end gap-2"><Button variant="outline" size="sm" onClick={() => editJob(job)}>Editar</Button><Button variant="outline" size="sm" onClick={() => loadJob(job.id)}>Detalle</Button></div></TableCell></TableRow>)}</TableBody></Table></div>}
         </CardContent></Card>
         {selectedJob && <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>{selectedJob.name}</CardTitle><CardDescription>Detalle basico, participantes e historial de estados.</CardDescription></div><Badge variant={statusVariant(selectedJob.status)}>{statusLabels[selectedJob.status]}</Badge></div></CardHeader><CardContent className="space-y-6">
-          <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4"><div><p className="text-muted-foreground">Cliente</p><p>{selectedJob.client_name || "Sin cliente registrado"}</p></div><div><p className="text-muted-foreground">Valor acordado</p><p>{formatMoney(selectedJob.agreed_value)}</p></div><div><p className="text-muted-foreground">Fecha inicial</p><p>{formatDate(selectedJob.start_date)}</p></div><div><p className="text-muted-foreground">Finalizacion</p><p>{formatDate(selectedJob.end_date)}</p></div></div>
+          <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3"><div><p className="text-muted-foreground">Cliente</p><p>{selectedJob.client_name || "Sin cliente registrado"}</p></div><div><p className="text-muted-foreground">Valor acordado</p><p>{formatMoney(selectedJob.agreed_value)}</p></div><div><p className="text-muted-foreground">Origen</p><p>{originLabels[selectedJob.origin]}</p></div><div><p className="text-muted-foreground">Modalidad de cobro</p><p>{billingModeLabels[selectedJob.billing_mode]}</p></div><div><p className="text-muted-foreground">Fecha inicial</p><p>{formatDate(selectedJob.start_date)}</p></div><div><p className="text-muted-foreground">Finalizacion</p><p>{formatDate(selectedJob.end_date)}</p></div></div>
           {selectedJob.status !== "completed" && <Button onClick={changeStatus}>Cambiar a {selectedJob.status === "accepted" ? "En proceso" : "Finalizado"}</Button>}
           <div className="space-y-3 border-t border-border pt-5"><div><h3 className="font-semibold">Trabajadores asignados</h3><p className="text-sm text-muted-foreground">La asignacion no registra asistencia ni pagos.</p></div>{selectedJob.workers?.length ? <div className="flex flex-wrap gap-2">{selectedJob.workers.map((worker) => <div key={worker.id} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm"><span>{worker.name} <span className="text-muted-foreground">({worker.job_title})</span></span><button className="text-muted-foreground hover:text-destructive" aria-label={`Quitar a ${worker.name}`} onClick={() => removeWorker(worker.id)}><X className="h-4 w-4" /></button></div>)}</div> : <p className="text-sm text-muted-foreground">No hay trabajadores asignados.</p>}{availableWorkers.length > 0 && <div className="rounded-lg border border-border p-4"><p className="mb-3 text-sm font-medium">Agregar trabajadores activos</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{availableWorkers.map((worker) => <label key={worker.id} className="flex items-center gap-2 text-sm"><Checkbox checked={assignmentIds.includes(worker.id)} onCheckedChange={() => toggleId(worker.id, assignmentIds, setAssignmentIds)} />{worker.name}</label>)}</div><Button className="mt-4" size="sm" variant="outline" disabled={assignmentIds.length === 0} onClick={assignWorkers}><UserRoundCheck className="mr-2 h-4 w-4" />Asignar seleccionados</Button></div>}</div>
           <div className="space-y-3 border-t border-border pt-5"><h3 className="font-semibold">Historial de estados</h3><div className="space-y-2">{selectedJob.status_history?.map((entry) => <div key={entry.id} className="flex flex-wrap items-center gap-2 text-sm"><Badge variant="outline">{entry.previous_status ? statusLabels[entry.previous_status] : "Creado"}</Badge><span className="text-muted-foreground">a</span><Badge variant={statusVariant(entry.new_status)}>{statusLabels[entry.new_status]}</Badge><span className="text-xs text-muted-foreground">{new Intl.DateTimeFormat("es-CO", { dateStyle: "medium", timeStyle: "short" }).format(new Date(entry.changed_at))}</span></div>)}</div></div>

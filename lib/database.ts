@@ -564,6 +564,8 @@ export async function deleteClient(id: string) {
 
 export type WorkerCompensationType = "daily_rate" | "profit_share"
 export type JobStatus = "accepted" | "in_progress" | "completed"
+export type JobOrigin = "quotation" | "verbal_agreement" | "other"
+export type JobBillingMode = "normal" | "by_cuts"
 
 export interface Worker {
   id: string
@@ -602,6 +604,8 @@ export interface Job {
   client_name?: string
   quotation_id?: string
   agreed_value: number
+  origin: JobOrigin
+  billing_mode: JobBillingMode
   advance_percentage?: number
   start_date?: string
   end_date?: string
@@ -627,6 +631,8 @@ export interface JobInput {
   description?: string
   client_id?: string
   agreed_value: number
+  origin: JobOrigin
+  billing_mode: JobBillingMode
   start_date?: string
   end_date?: string
   notes?: string
@@ -640,6 +646,7 @@ export interface QuotationJobInput {
   end_date?: string
   notes?: string
   advance_percentage: number
+  billing_mode: JobBillingMode
   worker_ids?: string[]
 }
 
@@ -697,11 +704,11 @@ async function getWorkersForAssignment(connection: PoolConnection, workerIds: st
 
 async function assertJobExists(connection: PoolConnection, jobId: string, lock = false) {
   const [jobs] = await connection.execute<any[]>(
-    `SELECT id, status FROM jobs WHERE id = ?${lock ? " FOR UPDATE" : ""}`,
+    `SELECT id, status, quotation_id FROM jobs WHERE id = ?${lock ? " FOR UPDATE" : ""}`,
     [jobId]
   )
   if (jobs.length === 0) throw new ResourceNotFoundError("Trabajo no encontrado")
-  return jobs[0] as { id: string; status: JobStatus }
+  return jobs[0] as { id: string; status: JobStatus; quotation_id: string | null }
 }
 
 export async function saveWorker(worker: WorkerInput) {
@@ -768,14 +775,16 @@ export async function saveJob(job: JobInput, workerIds: string[] = []) {
 
     await connection.execute(
       `INSERT INTO jobs (
-        id, name, description, client_id, agreed_value, start_date, end_date, status, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'accepted', ?)`,
+        id, name, description, client_id, agreed_value, origin, billing_mode, start_date, end_date, status, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?)`,
       [
         id,
         job.name,
         job.description || null,
         job.client_id || null,
         job.agreed_value,
+        job.origin,
+        job.billing_mode,
         job.start_date || null,
         job.end_date || null,
         job.notes || null,
@@ -839,20 +848,30 @@ export async function getJobById(id: string) {
 
 export async function updateJob(id: string, job: JobInput) {
   await transaction(async (connection) => {
-    await assertJobExists(connection, id, true)
+    const existingJob = await assertJobExists(connection, id, true)
     await assertFinancialCloseOpen(connection, id)
     await assertOptionalReference(connection, "clients", job.client_id, "Cliente")
+
+    if (existingJob.quotation_id) {
+      if (job.origin !== "quotation") {
+        throw new ConflictError("Un trabajo creado desde cotizacion debe conservar el origen quotation")
+      }
+    } else if (job.origin === "quotation") {
+      throw new ConflictError("Un trabajo manual no puede tener origen quotation")
+    }
 
     await connection.execute(
       `UPDATE jobs SET
         name = ?, description = ?, client_id = ?, agreed_value = ?,
-        start_date = ?, end_date = ?, notes = ?, updated_at = NOW()
+        origin = ?, billing_mode = ?, start_date = ?, end_date = ?, notes = ?, updated_at = NOW()
       WHERE id = ?`,
       [
         job.name,
         job.description || null,
         job.client_id || null,
         job.agreed_value,
+        job.origin,
+        job.billing_mode,
         job.start_date || null,
         job.end_date || null,
         job.notes || null,
@@ -898,8 +917,8 @@ export async function createJobFromQuotation(quotationId: string, job: Quotation
       await connection.execute(
         `INSERT INTO jobs (
           id, name, description, client_id, quotation_id, agreed_value, start_date, end_date,
-          status, notes, advance_percentage
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)`,
+          origin, billing_mode, status, notes, advance_percentage
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'quotation', ?, 'accepted', ?, ?)`,
         [
           id,
           job.name,
@@ -909,6 +928,7 @@ export async function createJobFromQuotation(quotationId: string, job: Quotation
           quotation.total,
           job.start_date || null,
           job.end_date || null,
+          job.billing_mode,
           job.notes || null,
           job.advance_percentage,
         ]
