@@ -1788,6 +1788,76 @@ async function assertFinancialCloseOpen(connection: PoolConnection, jobId: strin
   }
 }
 
+export type JobAdditionalStatus = "pending" | "approved" | "rejected"
+export interface JobAdditionalInput { description: string; amount: number; registered_date: string }
+
+// Decimal strings preserve the exact result even when an aggregate exceeds JS safe integers.
+export async function getJobContractTotals(jobId: string, connection?: PoolConnection) {
+  const sql = `SELECT CAST(t.original AS CHAR) AS original_value, CAST(t.approved AS CHAR) AS approved_additionals,
+    CAST(t.original + t.approved AS CHAR) AS recognized_value FROM (
+      SELECT j.agreed_value AS original,
+        COALESCE((SELECT SUM(a.amount) FROM job_additionals a WHERE a.job_id = j.id AND a.status = 'approved'), 0.00) AS approved
+      FROM jobs j WHERE j.id = ?
+    ) t`
+  const rows = connection ? (await connection.execute<RowDataPacket[]>(sql, [jobId]))[0] : await query<RowDataPacket[]>(sql, [jobId])
+  if (!rows.length) throw new ResourceNotFoundError("Trabajo no encontrado")
+  return { original_value: rows[0].original_value as string, approved_additionals: rows[0].approved_additionals as string, recognized_value: rows[0].recognized_value as string }
+}
+
+async function lockPendingAdditional(connection: PoolConnection, jobId: string, additionalId: string) {
+  const [rows] = await connection.execute<RowDataPacket[]>("SELECT id, status FROM job_additionals WHERE id = ? AND job_id = ? FOR UPDATE", [additionalId, jobId])
+  if (!rows.length) throw new ResourceNotFoundError("Adicional no encontrado para este trabajo")
+  if (rows[0].status !== "pending") throw new ConflictError("El adicional ya fue decidido y no puede modificarse")
+}
+
+async function lockAdditionalJob(connection: PoolConnection, jobId: string) {
+  await assertJobExists(connection, jobId, true)
+  await assertFinancialCloseOpen(connection, jobId)
+}
+
+export async function getJobAdditionals(jobId: string) {
+  return transaction(async connection => {
+    await assertJobExists(connection, jobId, true)
+    const [additionals] = await connection.execute<RowDataPacket[]>(`SELECT id, job_id, description, CAST(amount AS CHAR) AS amount, status,
+      DATE_FORMAT(registered_date, '%Y-%m-%d') AS registered_date, decided_at, decision_note, created_at, updated_at
+      FROM job_additionals WHERE job_id = ? ORDER BY registered_date DESC, created_at DESC, id DESC`, [jobId])
+    return { additionals, contract_totals: await getJobContractTotals(jobId, connection) }
+  })
+}
+
+export async function saveJobAdditional(jobId: string, input: JobAdditionalInput) {
+  const id = generateUUID()
+  await transaction(async connection => {
+    await lockAdditionalJob(connection, jobId)
+    await connection.execute("INSERT INTO job_additionals (id, job_id, description, amount, registered_date) VALUES (?, ?, ?, ?, ?)", [id, jobId, input.description, input.amount, input.registered_date])
+  })
+  return id
+}
+
+export async function updateJobAdditional(jobId: string, id: string, input: JobAdditionalInput) {
+  await transaction(async connection => {
+    await lockAdditionalJob(connection, jobId)
+    await lockPendingAdditional(connection, jobId, id)
+    await connection.execute("UPDATE job_additionals SET description = ?, amount = ?, registered_date = ?, updated_at = NOW() WHERE id = ? AND job_id = ?", [input.description, input.amount, input.registered_date, id, jobId])
+  })
+}
+
+export async function deleteJobAdditional(jobId: string, id: string) {
+  await transaction(async connection => {
+    await lockAdditionalJob(connection, jobId)
+    await lockPendingAdditional(connection, jobId, id)
+    await connection.execute("DELETE FROM job_additionals WHERE id = ? AND job_id = ?", [id, jobId])
+  })
+}
+
+export async function decideJobAdditional(jobId: string, id: string, decision: "approved" | "rejected", note?: string) {
+  await transaction(async connection => {
+    await lockAdditionalJob(connection, jobId)
+    await lockPendingAdditional(connection, jobId, id)
+    await connection.execute("UPDATE job_additionals SET status = ?, decided_at = NOW(), decision_note = ?, updated_at = NOW() WHERE id = ? AND job_id = ?", [decision, note || null, id, jobId])
+  })
+}
+
 async function getFinancialTotalsInTransaction(connection: PoolConnection, jobId: string, agreedValue: number | string): Promise<FinancialTotalsMinor> {
   const [[client], [expenses], [workerPayments]] = await Promise.all([
     connection.execute<TotalRow[]>("SELECT COALESCE(SUM(amount), 0) AS total FROM job_client_payments WHERE job_id = ?", [jobId]),
@@ -2028,6 +2098,8 @@ export async function closeJobFinancially(jobId: string) {
       const job = await assertJobExists(connection, jobId, true)
       if (job.status !== "completed") throw new ConflictError("El trabajo debe estar Finalizado para realizar el cierre financiero")
       await assertFinancialCloseOpen(connection, jobId)
+      const [approvedAdditionals] = await connection.execute<RowDataPacket[]>("SELECT id FROM job_additionals WHERE job_id = ? AND status = 'approved' LIMIT 1", [jobId])
+      if (approvedAdditionals.length) throw new ConflictError("No se puede realizar el cierre financiero porque el trabajo tiene adicionales aprobados pendientes de integracion financiera")
       const [jobRows] = await connection.execute<RowDataPacket[]>("SELECT agreed_value FROM jobs WHERE id = ?", [jobId])
       const totals = await getFinancialTotalsInTransaction(connection, jobId, jobRows[0].agreed_value)
       if (totals.collected !== totals.agreed) {

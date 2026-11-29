@@ -289,6 +289,20 @@ export const attendanceFiltersSchema = z.object({
 
 export const expenseCategories = ["materials", "transport", "tools", "food", "services", "other"] as const
 
+export const jobAdditionalStatuses = ["pending", "approved", "rejected"] as const
+export const jobAdditionalSchema = z.object({
+  description: requiredText("La descripcion", 500),
+  amount: z.union([z.string(), z.number()])
+    .refine((value) => /^\d+(?:\.\d{1,2})?$/.test(String(value)), "El valor admite maximo dos decimales")
+    .transform(Number).pipe(z.number().finite().positive("El valor debe ser mayor que cero").max(999_999_999_999.99)),
+  registered_date: calendarDateSchema,
+}).strict()
+
+export const jobAdditionalDecisionSchema = z.object({
+  decision: z.enum(["approved", "rejected"]),
+  decision_note: optionalText(1_000),
+}).strict()
+
 const expenseAmount = z.coerce
   .number()
   .finite()
