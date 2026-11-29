@@ -16,6 +16,7 @@ import { JobExpensesView } from "@/components/job-expenses-view"
 import { JobClientPaymentsView } from "@/components/job-client-payments-view"
 import { WorkerPaymentsView } from "@/components/worker-payments-view"
 import { FinancialCloseView } from "@/components/financial-close-view"
+import { JobAdditionalsView } from "@/components/job-additionals-view"
 import type { Client, Job, JobBillingMode, JobOrigin, JobStatus, Worker } from "@/lib/database"
 import { toast } from "@/hooks/use-toast"
 
@@ -86,6 +87,7 @@ export function WorkersJobsView() {
   const [activeTab, setActiveTab] = useState("workers")
   const [requestedJobId, setRequestedJobId] = useState<string | null>(null)
   const handledRequestedJobId = useRef<string | null>(null)
+  const jobRequest = useRef(0)
 
   const fetchData = useCallback(async () => {
     setLoading(true)
@@ -129,14 +131,18 @@ export function WorkersJobsView() {
   }
 
   const loadJob = useCallback(async (id: string) => {
+    const request = ++jobRequest.current
+    setSelectedJob(null)
     try {
       const response = await fetch(`/api/jobs/${id}`)
       if (!response.ok) throw new Error(await errorMessage(response, "No se pudo consultar el trabajo"))
       const job = await response.json() as Job
+      if (request !== jobRequest.current) return null
       setSelectedJob(job)
       setAssignmentIds([])
       return job
     } catch (error: any) {
+      if (request !== jobRequest.current) return null
       toast({ title: "No se pudo consultar el trabajo", description: error.message, variant: "destructive" })
       return null
     }
@@ -341,6 +347,7 @@ export function WorkersJobsView() {
         </CardContent></Card>
         {selectedJob && <Card><CardHeader><div className="flex flex-wrap items-center justify-between gap-3"><div><CardTitle>{selectedJob.name}</CardTitle><CardDescription>Detalle basico, participantes e historial de estados.</CardDescription></div><Badge variant={statusVariant(selectedJob.status)}>{statusLabels[selectedJob.status]}</Badge></div></CardHeader><CardContent className="space-y-6">
           <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3"><div><p className="text-muted-foreground">Cliente</p><p>{selectedJob.client_name || "Sin cliente registrado"}</p></div><div><p className="text-muted-foreground">Valor acordado</p><p>{formatMoney(selectedJob.agreed_value)}</p></div><div><p className="text-muted-foreground">Origen</p><p>{originLabels[selectedJob.origin]}</p></div><div><p className="text-muted-foreground">Modalidad de cobro</p><p>{billingModeLabels[selectedJob.billing_mode]}</p></div><div><p className="text-muted-foreground">Fecha inicial</p><p>{formatDate(selectedJob.start_date)}</p></div><div><p className="text-muted-foreground">Finalizacion</p><p>{formatDate(selectedJob.end_date)}</p></div></div>
+          <JobAdditionalsView key={selectedJob.id} jobId={selectedJob.id} />
           {selectedJob.status !== "completed" && <Button onClick={changeStatus}>Cambiar a {selectedJob.status === "accepted" ? "En proceso" : "Finalizado"}</Button>}
           <div className="space-y-3 border-t border-border pt-5"><div><h3 className="font-semibold">Trabajadores asignados</h3><p className="text-sm text-muted-foreground">La asignacion no registra asistencia ni pagos.</p></div>{selectedJob.workers?.length ? <div className="flex flex-wrap gap-2">{selectedJob.workers.map((worker) => <div key={worker.id} className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm"><span>{worker.name} <span className="text-muted-foreground">({worker.job_title})</span></span><button className="text-muted-foreground hover:text-destructive" aria-label={`Quitar a ${worker.name}`} onClick={() => removeWorker(worker.id)}><X className="h-4 w-4" /></button></div>)}</div> : <p className="text-sm text-muted-foreground">No hay trabajadores asignados.</p>}{availableWorkers.length > 0 && <div className="rounded-lg border border-border p-4"><p className="mb-3 text-sm font-medium">Agregar trabajadores activos</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{availableWorkers.map((worker) => <label key={worker.id} className="flex items-center gap-2 text-sm"><Checkbox checked={assignmentIds.includes(worker.id)} onCheckedChange={() => toggleId(worker.id, assignmentIds, setAssignmentIds)} />{worker.name}</label>)}</div><Button className="mt-4" size="sm" variant="outline" disabled={assignmentIds.length === 0} onClick={assignWorkers}><UserRoundCheck className="mr-2 h-4 w-4" />Asignar seleccionados</Button></div>}</div>
           <div className="space-y-3 border-t border-border pt-5"><h3 className="font-semibold">Historial de estados</h3><div className="space-y-2">{selectedJob.status_history?.map((entry) => <div key={entry.id} className="flex flex-wrap items-center gap-2 text-sm"><Badge variant="outline">{entry.previous_status ? statusLabels[entry.previous_status] : "Creado"}</Badge><span className="text-muted-foreground">a</span><Badge variant={statusVariant(entry.new_status)}>{statusLabels[entry.new_status]}</Badge><span className="text-xs text-muted-foreground">{new Intl.DateTimeFormat("es-CO", { dateStyle: "medium", timeStyle: "short" }).format(new Date(entry.changed_at))}</span></div>)}</div></div>
